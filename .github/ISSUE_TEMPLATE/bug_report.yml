@@ -1,0 +1,22 @@
+name: Bug report
+
+description: A defect in Resilient Orders or its local Sail setup.
+
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: Describe the English screen, command, or provider mode you used.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How to reproduce
+      description: Include the scenario document when one applies.
+    validations:
+      required: true

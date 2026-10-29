@@ -1,0 +1,282 @@
+openapi: 3.0.3
+info:
+  title: Resilient Orders API
+  version: 0.5.0
+  description: |
+    HTTP contract for the demonstration store. Prices are integer USD cents.
+    Timestamps are ISO 8601 in UTC. Confirmation requires an Idempotency-Key header.
+    Payment webhooks are signed and do not use a user session.
+    The failure lab and observability summary are limited to the seeded administrator.
+    Readiness does not depend on the provider simulator.
+servers:
+  - url: http://127.0.0.1:8080
+paths:
+  /api/products:
+    get:
+      summary: List active products
+      responses:
+        '200':
+          description: Active catalog
+  /api/shipping/quotes:
+    post:
+      summary: Request a shipping quote
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [city, country_code]
+              properties:
+                city:
+                  type: string
+                country_code:
+                  type: string
+                  description: Two-letter country code, such as US or PT.
+      responses:
+        '201':
+          description: Quote stored for the authenticated user. The body includes reused false.
+        '200':
+          description: |
+            An unexpired quote for the same user and destination was returned because a new quote
+            could not be retrieved. The body includes reused true, age_seconds, age_display, and expires_at.
+        '429':
+          description: The caller exceeded the inbound request limit. Retry-After is in seconds.
+        '503':
+          description: Quote unavailable and no unexpired quote can be reused. A draft can be saved, but confirmation is blocked.
+  /api/orders:
+    get:
+      summary: List the authenticated user's orders
+      responses:
+        '200':
+          description: Order summaries
+    post:
+      summary: Confirm an order
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quote_id, items]
+              properties:
+                quote_id:
+                  type: string
+                  format: uuid
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [product_id, quantity]
+                    properties:
+                      product_id:
+                        type: integer
+                      quantity:
+                        type: integer
+                        minimum: 1
+                        maximum: 20
+      responses:
+        '202':
+          description: Order accepted. The same key and payload replay this response.
+        '409':
+          description: The Idempotency-Key was already used with a different payload.
+        '422':
+          description: The quote is missing or expired, or the payload is invalid.
+  /api/orders/drafts:
+    post:
+      summary: Save a draft without charging a payment
+      responses:
+        '201':
+          description: Draft saved
+  /api/orders/{order}:
+    get:
+      summary: Show one owned order
+      parameters:
+        - in: path
+          name: order
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Order detail, attempts, and timeline
+        '403':
+          description: The order belongs to another user
+  /api/orders/{order}/timeline:
+    get:
+      summary: Show the order timeline
+      parameters:
+        - in: path
+          name: order
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Timeline entries
+  /api/webhooks/{provider}:
+    post:
+      summary: Accept a signed provider webhook
+      parameters:
+        - in: path
+          name: provider
+          required: true
+          schema:
+            type: string
+            enum: [payments, shipping, notifications]
+        - in: header
+          name: X-Webhook-Timestamp
+          required: true
+          schema:
+            type: string
+          description: Unix timestamp, in seconds, of this delivery. It must be within the configured tolerance.
+        - in: header
+          name: X-Webhook-Signature
+          required: true
+          schema:
+            type: string
+          description: Hex HMAC-SHA256 of "{timestamp}.{raw body}" using the provider secret.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, version, data]
+              properties:
+                id:
+                  type: string
+                  description: Provider event id. A repeated id is acknowledged and not applied again.
+                type:
+                  type: string
+                  enum: [payment.succeeded, payment.failed]
+                version:
+                  type: integer
+                  minimum: 1
+                data:
+                  type: object
+                  required: [idempotency_key, provider_reference, amount_cents, currency]
+                  properties:
+                    idempotency_key:
+                      type: string
+                    provider_reference:
+                      type: string
+                    amount_cents:
+                      type: integer
+                    currency:
+                      type: string
+                      example: USD
+      responses:
+        '202':
+          description: The event was stored in the inbox.
+        '200':
+          description: The same provider event id was already stored.
+        '401':
+          description: The signature or timestamp was rejected. Nothing was stored.
+        '404':
+          description: The provider name is not supported.
+        '413':
+          description: The body exceeds the size limit.
+        '422':
+          description: The body does not match the event schema.
+  /api/lab/providers:
+    get:
+      summary: Read simulator modes and ledger counts
+      description: Administrator only. The internal simulator token is not included.
+      responses:
+        '200':
+          description: Reachable flag, provider modes, ledger counts, and scenario catalog.
+        '403':
+          description: The caller is not the seeded administrator.
+  /api/lab/providers/{provider}/scenario:
+    put:
+      summary: Apply a failure-lab scenario
+      parameters:
+        - in: path
+          name: provider
+          required: true
+          schema:
+            type: string
+            enum: [payments, shipping, notifications]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scenario]
+              properties:
+                scenario:
+                  type: string
+                delay_ms:
+                  type: integer
+                retry_after_seconds:
+                  type: integer
+                fail_count:
+                  type: integer
+                malformed_kind:
+                  type: string
+                  enum: [invalid_json, missing_fields]
+                idempotency_key:
+                  type: string
+                provider_reference:
+                  type: string
+                amount_cents:
+                  type: integer
+                event_id:
+                  type: string
+      responses:
+        '200':
+          description: The provider mode was updated.
+        '202':
+          description: Webhook deliveries were queued.
+        '403':
+          description: The caller is not the seeded administrator.
+        '404':
+          description: The provider name is not supported.
+        '422':
+          description: The scenario or its fields were rejected.
+        '503':
+          description: The simulator could not be reached. No mode was invented.
+  /api/lab/reset:
+    post:
+      summary: Reset the simulator ledger and return every provider to normal mode
+      responses:
+        '200':
+          description: The ledger was cleared.
+        '403':
+          description: The caller is not the seeded administrator.
+        '503':
+          description: The simulator could not be reached.
+  /api/observability/summary:
+    get:
+      summary: Read measured observability data
+      description: |
+        Percentiles are null until the window contains the configured sample count.
+        Order ids are not metric labels.
+      responses:
+        '200':
+          description: Windowed HTTP and provider measurements, circuits, queues, inbox, outbox, and unknown payments.
+        '403':
+          description: The caller is not the seeded administrator.
+  /ready:
+    get:
+      summary: Readiness check
+      description: |
+        Database and Redis decide the status. The provider simulator is reported and does not fail this check.
+        Liveness remains GET /up.
+      responses:
+        '200':
+          description: Database and Redis are reachable.
+        '503':
+          description: Database or Redis is unavailable.
